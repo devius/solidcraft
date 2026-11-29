@@ -76,25 +76,14 @@ fn explicit_rebind_preserves_geometry_dimensions_context_and_one_undo() {
 #[test]
 fn unsupported_face_has_explicit_fixed_alternative_and_no_live_projection() {
     let mut s = Session::default();
-    // A rib's wall: a rib reports no roles for the faces it builds (Traced::unnamed), so the
-    // wall has no construction certificate and no exact history name to attach by.
-    run(&mut s, "solid.box", json!({"length":40,"width":20,"height":5,"corner":[0,0,0],"body_name":"L"}));
-    run(&mut s, "solid.box", json!({"length":5,"width":20,"height":40,"corner":[0,0,0],"operation":"join"}));
-    run(&mut s, "sketch.create", json!({"plane":{"origin":[0,10,0],"x_dir":[1,0,0],"y_dir":[0,0,1]},"name":"RibSketch"}));
-    run(&mut s, "sketch.line", json!({"points":[[5,25],[25,5]],"ids":["l1"]}));
-    run(&mut s, "sketch.finish", json!({}));
-    run(&mut s, "solid.rib", json!({"sketch":"RibSketch","curves":["l1"],"thickness":4}));
+    // A coil's end: a coil reports no roles for the faces it sweeps (Traced::unnamed), so its
+    // flat end has no construction certificate and no exact history name to attach by.
+    run(&mut s, "solid.coil", json!({"diameter":40,"revolutions":1.5,"pitch":8,"section":"square","section_size":4,"body_name":"Coil"}));
     let mut pick = {
         let world = s.world_state().unwrap();
-        let body = world.body("L").unwrap();
-        let face = body
-            .body
-            .faces(0.01)
-            .unwrap()
-            .into_iter()
-            .find(|face| face.plane_normal.is_some_and(|n| n.dot(Vec3::Y) > 0.999) && (face.centroid.y - 12.0).abs() < 1e-6)
-            .unwrap();
-        json!({"body":"L","index":face.index,"face":[face.centroid.x,face.centroid.y,face.centroid.z]})
+        let body = world.body("Coil").unwrap();
+        let face = body.body.faces(0.01).unwrap().into_iter().find(|face| face.plane_normal.is_some()).unwrap();
+        json!({"body":"Coil","index":face.index,"face":[face.centroid.x,face.centroid.y,face.centroid.z]})
     };
     let before = s.doc.to_json();
     let error = s.execute("sketch.create", &json!({"plane":pick})).unwrap_err();
@@ -420,6 +409,7 @@ fn angled_attachment_tracks_source_plane_and_reopens() {
         line: None,
         direction_only: false,
         pivot: None,
+        through_axis: false,
     };
     s.refresh();
     let height = s.doc.find_feature("BaseFeature").unwrap().param_names[2].clone();
@@ -1014,6 +1004,38 @@ fn top_of_a_block_with_a_modeled_thread_and_rounded_corners_keeps_its_attachment
 }
 
 #[test]
+fn the_square_end_of_a_modeled_threads_groove_takes_a_sketch_that_follows_the_thread_length() {
+    // A thread shorter than its shaft stops inside the face: its groove ends in a small flat face,
+    // the groove's own end, which the groove's history names exactly (#6578).
+    let groove_end = |s: &Session| {
+        let world = s.world_state().unwrap();
+        let body = world.body("Shaft").unwrap();
+        body.body.faces(0.01).unwrap().into_iter().find(|face| face.plane_normal.is_some() && face.centroid.z > 1. && face.centroid.z < 29.).unwrap()
+    };
+    let mut s = Session::default();
+    run(&mut s, "solid.cylinder", json!({"radius":4,"height":30,"body_name":"Shaft"}));
+    run(&mut s, "solid.thread", json!({"face":[4,0,15],"designation":"M8","length":12,"from":[4,0,30],"modeled":true,"name":"Thread"}));
+    let face = groove_end(&s);
+    assert!((face.centroid.z - 18.).abs() < 0.1, "{:?}", face.centroid);
+    let pick = json!({"body":"Shaft","index":face.index,"face":[face.centroid.x,face.centroid.y,face.centroid.z]});
+    let id = run(&mut s, "sketch.create", json!({"name":"GrooveEnd","plane":pick,"project_edges":false}))["sketch"].as_u64().unwrap();
+    let solidcraft_doc::FeatureKind::Sketch { plane, .. } = &s.doc.feature(id).unwrap().kind else { panic!("not a sketch") };
+    let anchor = super::anchor(plane).expect("a durable attachment");
+    // One of the sweep's caps, whichever end the screw sweep starts from.
+    assert!(matches!(anchor.target.name.as_str(), "F2:start" | "F2:end"), "{}", anchor.target.name);
+    let plane = s.model.state().sketch(id).unwrap().plane;
+    assert!((face.centroid - plane.origin).dot(plane.normal()).abs() < 1e-6, "{plane:?} {:?}", face.centroid);
+    // A shorter thread moves the groove's end up the shaft and round it: the sketch goes with it.
+    let length = s.doc.find_feature("Thread").unwrap().param_names[0].clone();
+    run(&mut s, "parameters.change", json!({"name":length,"expression":"10 mm"}));
+    assert!(s.model.result(id).unwrap().error.is_none(), "{:?}", s.model.result(id).unwrap().error);
+    let face = groove_end(&s);
+    assert!((face.centroid.z - 20.).abs() < 0.1, "{:?}", face.centroid);
+    let plane = s.model.state().sketch(id).unwrap().plane;
+    assert!((face.centroid - plane.origin).dot(plane.normal()).abs() < 1e-6, "{plane:?} {:?}", face.centroid);
+}
+
+#[test]
 fn redefining_onto_a_face_picked_in_the_finished_design_reads_it_before_the_sketch() {
     let mut s = Session::default();
     run(&mut s, "solid.box", json!({"length":10,"width":10,"height":10,"body_name":"Base","name":"BaseFeature"}));
@@ -1108,4 +1130,18 @@ fn a_face_of_a_moved_and_turned_component_is_picked_by_its_world_point() {
         let plane = s.model.state().sketch(id).unwrap().plane;
         assert!((plane.origin.z - 40.0).abs() < 1e-6 && plane.normal().z > 1.0 - 1e-9, "{plane:?}");
     }
+}
+
+/// A sphere resting on a box's top touches it at one point, and the point is on both bodies. With
+/// no body or index given, the box's plane face is the one chosen: the sphere's face is refused
+/// (it is curved), and the search goes on to the box. The flat-needs-fixed refusal is not reached
+/// here: no buildable face reaches it.
+#[test]
+fn a_point_where_bodies_touch_picks_the_flat_face_of_the_other_body() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length":20,"width":20,"height":10,"corner":[0,0,0],"body_name":"B"}));
+    run(&mut s, "solid.sphere", json!({"radius":2,"center":[10,10,12],"operation":"new","body_name":"A"}));
+    let id = run(&mut s, "sketch.create", json!({"plane":{"face":[10,10,10]}}))["sketch"].as_u64().unwrap();
+    let plane = s.model.state().sketch(id).unwrap().plane;
+    assert!((plane.origin.z - 10.0).abs() < 1e-6 && plane.normal().z > 1.0 - 1e-9, "{plane:?}");
 }
