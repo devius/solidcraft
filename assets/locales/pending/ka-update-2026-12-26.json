@@ -633,7 +633,7 @@
     "ui.material_review.elongation_break": "წაგრძელება გაწყვეტისას",
     "ui.material_review.flexural_modulus": "ღუნვის მოდული",
     "ui.material_review.flexural_strength": "სიმტკიცე ღუნვაზე",
-    "ui.material_review.hardness": "სისალე",
+    "ui.material_review.hardness": "სიხისტე",
     "ui.material_review.heat_deflection": "თბური დეფორმაციის ტემპერატურა",
     "ui.material_review.poisson_ratio": "პუასონის კოეფიციენტი",
     "ui.material_review.proof_stress": "პირობითი დენადობის ზღვარი",
